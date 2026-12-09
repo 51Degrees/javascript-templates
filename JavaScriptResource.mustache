@@ -247,6 +247,76 @@ fiftyoneDegreesManager = function() {
     // and return the data as key value pairs. This method is needed to extract
     // stored values for inclusion in the GET or POST request for situations
     // where CORS will prevent them from being sent to third parties.
+    // The client relay. Where the builder renders the address of a second
+    // client script, normally the cloud service's own with the resource key
+    // in it, and the name of the object that script creates, this script
+    // loads it, waits for it to complete and passes the values it stored
+    // back to this script's own server. The second script runs the
+    // snippets, so this one runs none. With no address rendered there is no
+    // relay and this script works as it always has.
+    var relayConfig = function() {
+        var src = "{{&_relayUrl}}";
+        var objName = "{{_relayObjName}}";
+        if (src.length > 0 && objName.length > 0 &&
+            objName !== "{{_objName}}") {
+            return { src: src, objName: objName };
+        }
+        return null;
+    };
+
+    // Load the relay's script where it is not on the page already, and call
+    // done once it has completed or failed, or could not be loaded. Either
+    // way this script carries on with whatever values there are.
+    var runRelay = function(config, done) {
+        var finished = false;
+        var finish = function() {
+            if (finished) { return; }
+            finished = true;
+            done();
+        };
+        var wait = function() {
+            var relay = window[config.objName];
+            if (relay && typeof relay.complete === 'function') {
+                relay.complete(function(data) { finish(); });
+            } else {
+                finish();
+            }
+        };
+        var present = window[config.objName];
+        if (present && typeof present.complete === 'function') {
+            wait();
+            return;
+        }
+        var script = document.createElement('script');
+        script.src = config.src;
+        script.async = true;
+        script.onload = wait;
+        script.onerror = finish;
+        (document.head || document.documentElement).appendChild(script);
+    };
+
+    // The sealed result in the relay's answer from the cloud service, or
+    // null where there is no relay or no sealed result. A value the cloud
+    // service gave in the open is not a sealed result and is not passed on.
+    var relaySealedResult = function() {
+        var relay = relayConfig();
+        if (relay === null) {
+            return null;
+        }
+        try {
+            var relayObject = window[relay.objName];
+            var value = relayObject && relayObject.derived ?
+                relayObject.derived.humanconfidence : undefined;
+            if (typeof value === 'string' && value.length > 0 &&
+                value !== 'High' && value !== 'Medium' && value !== 'Low') {
+                return value;
+            }
+        } catch (err) {
+            // The relay's answer can't be read, so nothing is passed on.
+        }
+        return null;
+    };
+
     var getFodSavedValues = function() {
         let fodValues = {};
         {{#_enableCookies}}
@@ -292,6 +362,23 @@ fiftyoneDegreesManager = function() {
                             }
                         }
                     }
+                    // The values the relay's script stored, under its own
+                    // object name. They replace this script's own, as with a
+                    // relay this script runs no snippets.
+                    let relay = relayConfig();
+                    if (relay !== null) {
+                        let relayPrefix = relay.objName + "_data_";
+                        for(let i = 0, n = window.sessionStorage.length; i < n; ++i) {
+                            let nextKey = window.sessionStorage.key(i);
+                            if(startsWith(nextKey, relayPrefix)){
+                                let name = nextKey.substring(relayPrefix.length);
+                                if(name.indexOf('"') !== -1){
+                                    continue;
+                                }
+                                fodValues[name] = window.sessionStorage[nextKey];
+                            }
+                        }
+                    }
                 }
             } catch (err) {
                 // Storage is blocked, so there are no stored values.
@@ -331,6 +418,23 @@ fiftyoneDegreesManager = function() {
                 body[encodePart(savedKey)] = encodePart(savedValues[savedKey]);
             }
         }
+
+{{#_relay}}
+        // The sealed result the relay's script got from the cloud service.
+        // It goes to this script's server as it stands, and only the server
+        // can open it.
+        var sealedResult = relaySealedResult();
+        if (sealedResult !== null) {
+            body[encodePart("humanconfidence")] = encodePart(sealedResult);
+            // The page id the server gave this page, so that the server
+            // can find what it kept for the page.
+            var relayPageId = "{{_relayPageId}}";
+            if (relayPageId.length > 0) {
+                body[encodePart("humanconfidencepage")] =
+                    encodePart(relayPageId);
+            }
+        }
+{{/_relay}}
 
         // Additional evidence provided by the page. Sent in the request body,
         // never put in the URL or a cookie, and kept in session storage only
@@ -1100,6 +1204,10 @@ fiftyoneDegreesManager = function() {
     // under: if this says yes and processJsProperties then does nothing,
     // loadParsedJSON calls process and is called back into forever.
     var hasJSFunctions = function() {
+        if (relayConfig() !== null) {
+            // The relay's script runs the snippets.
+            return false;
+        }
         var jsProperties = json.javascriptProperties;
         if (jsProperties === undefined || jsProperties === null) {
             return false;
@@ -1122,8 +1230,41 @@ fiftyoneDegreesManager = function() {
 
     // Process the JavaScript properties.
     var process = function(resolve, reject){
+        var relay = relayConfig();
+        if (relay !== null) {
+            runRelay(relay, function() { afterRelay(resolve, reject); });
+            return;
+        }
         processJsProperties(resolve, reject, json.javascriptProperties, false);
     }
+
+    // The relay's script has finished. Its values go to this script's server
+    // in one request, unless the stored response already answers the same
+    // inputs, and the response ends the round.
+    var afterRelay = function(resolve, reject) {
+{{#_updateEnabled}}
+        var cachedJson = getCachedJson();
+        var stored = null;
+        try {
+            stored = sessionStorage.getItem(inputsKey);
+        } catch (err) {
+            // Storage is blocked, so there is no record to compare with.
+        }
+        if (cachedJson && stored && stored === inputs()) {
+            lastSent = stored;
+            loadParsedJSON(resolve, reject, mergeCached(cachedJson));
+        } else {
+            processRequest(resolve, reject);
+        }
+{{/_updateEnabled}}
+{{^_updateEnabled}}
+        failed = false;
+        completed = true;
+        fireChangeFuncs(json);
+        resolve(json);
+        roundEnded();
+{{/_updateEnabled}}
+    };
 
     var fireChangeFuncs = function(json) {
         for (var i = 0; i < changeFuncs.length; i++) {

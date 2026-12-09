@@ -2036,6 +2036,290 @@ section('Result names the snippets build or join');
     }
 }
 
+    // -----------------------------------------------------------------------
+    section('The client relay');
+    // -----------------------------------------------------------------------
+
+    // A page whose document records the script tags added to it. Adding
+    // one stands in for the browser fetching the relay's script: 'arrive'
+    // decides what the script leaves on the page, and whether it loads.
+    const RELAY_URL = 'https://cloud.example.com/api/v4/KEY.js' +
+        '?fod-js-object-name=fodCloud';
+    const SEALED = 'c2VhbGVkLXJlc3VsdC1mcm9tLXRoZS1jbG91ZC1zZXJ2aWNl';
+    const relayModel = function (overrides) {
+        return Object.assign({
+            _relay: true,
+            _relayUrl: RELAY_URL,
+            _relayObjName: 'fodCloud',
+            _relayPageId: 'page-1'
+        }, overrides || {});
+    };
+    function makeRelayPage(tab, options) {
+        const opts = options || {};
+        const added = [];
+        const waiting = [];
+        const page = { added: added, view: null };
+        // The relay's object. It completes only when the check says so.
+        page.relayObject = function (humanConfidence) {
+            return {
+                derived: humanConfidence === undefined ? {} :
+                    { humanconfidence: humanConfidence },
+                complete: function (callback) { waiting.push(callback); }
+            };
+        };
+        page.finishRelay = function (times) {
+            waiting.splice(0).forEach(function (callback) {
+                for (let i = 0; i < (times || 1); i++) { callback({}); }
+            });
+        };
+        page.waiting = function () { return waiting.length; };
+        const head = {
+            appendChild: function (element) {
+                added.push(element);
+                setTimeout(function () {
+                    if (opts.fails) {
+                        element.onerror();
+                        return;
+                    }
+                    if (opts.leavesNothing !== true) {
+                        tab.session.data['fodCloud_data_51D_relayvalue'] =
+                            'green';
+                        page.view.window.fodCloud =
+                            page.relayObject(opts.humanConfidence);
+                    }
+                    element.onload();
+                }, 0);
+            }
+        };
+        page.document = {
+            head: head,
+            documentElement: head,
+            createElement: function (name) { return { tagName: name }; }
+        };
+        return page;
+    }
+    function relayView(tab, options) {
+        const opts = options || {};
+        const page = makeRelayPage(tab, opts);
+        const globals = Object.assign(
+            { document: page.document }, opts.globals || {});
+        page.view = pageView(tab, {
+            model: opts.model === undefined ? relayModel() : opts.model,
+            globals: globals,
+            responses: [secondPayload]
+        });
+        return page;
+    }
+
+    // The relay's script is loaded once, and nothing is sent until it has
+    // completed.
+    {
+        const tab = makeTab();
+        const page = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        const view = page.view;
+        check('the relay page view did not throw', view.error === null,
+            String(view.error));
+        check('one script tag is added for the relay',
+            page.added.length === 1, 'count ' + page.added.length);
+        check('the script tag has the rendered address',
+            page.added[0] && page.added[0].src === RELAY_URL &&
+            page.added[0].async === true,
+            JSON.stringify(page.added[0]));
+        check('the relay is waited for', page.waiting() === 1,
+            'waiting ' + page.waiting());
+        check('nothing is sent before the relay completes',
+            view.endpoint.count() === 0, 'count ' + view.endpoint.count());
+        let completedWith = null;
+        view.window.fod.complete(function (data) { completedWith = data; });
+        await settle(4);
+        check('this script has not completed before the relay',
+            completedWith === null);
+
+        page.finishRelay();
+        await settle(12);
+        const body = view.endpoint.bodies[0] || '';
+        check('one request is sent once the relay completes',
+            view.endpoint.count() === 1, 'count ' + view.endpoint.count());
+        check('the request carries the value the relay stored',
+            body.indexOf('51D_relayvalue=green') !== -1, body);
+        check('the request carries the sealed result',
+            body.indexOf('humanconfidence=' + SEALED) !== -1, body);
+        check('the request carries the page id',
+            body.indexOf('humanconfidencepage=page-1') !== -1, body);
+        check('this script ran none of its own snippets',
+            body.indexOf('51D_testvalue') === -1 &&
+            tab.session.data['fod_data_51D_testvalue'] === undefined, body);
+        check('this script completes with the server\'s answer',
+            completedWith !== null && completedWith.device &&
+            completedWith.device.testvalue === 'purple',
+            JSON.stringify(completedWith));
+    }
+
+    // A value given in the open is not a sealed result.
+    for (const open of ['High', 'Medium', 'Low', '', undefined, 7]) {
+        const tab = makeTab();
+        const page = relayView(tab, { humanConfidence: open });
+        await settle(12);
+        page.finishRelay();
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check('an answer of ' + JSON.stringify(open) + ' is not passed on',
+            page.view.endpoint.count() === 1 &&
+            body.indexOf('humanconfidence') === -1 &&
+            body.indexOf('51D_relayvalue=green') !== -1, body);
+    }
+
+    // With no page id rendered the sealed result goes alone.
+    {
+        const tab = makeTab();
+        const page = relayView(tab, {
+            humanConfidence: SEALED,
+            model: relayModel({ _relayPageId: '' })
+        });
+        await settle(12);
+        page.finishRelay();
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check('with no page id the sealed result is still sent',
+            body.indexOf('humanconfidence=' + SEALED) !== -1, body);
+        check('with no page id no page id is sent',
+            body.indexOf('humanconfidencepage') === -1, body);
+    }
+
+    // A sealed result is encoded like every other part of the body.
+    {
+        const tab = makeTab();
+        const page = relayView(tab, { humanConfidence: 'a+b/c=d&e' });
+        await settle(12);
+        page.finishRelay();
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check('the sealed result is encoded',
+            body.indexOf('humanconfidence=a%2Bb%2Fc%3Dd%26e') !== -1, body);
+    }
+
+    // A relay that can't be loaded, or leaves nothing on the page, does not
+    // hold this script up.
+    for (const [label, options] of [
+        ['a relay that fails to load', { fails: true }],
+        ['a relay that leaves no object', { leavesNothing: true }]]) {
+        const tab = makeTab();
+        const page = relayView(tab, options);
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check(label + ' still lets the round finish',
+            page.view.error === null && page.view.endpoint.count() === 1,
+            'count ' + page.view.endpoint.count());
+        check(label + ' sends no sealed result',
+            body.indexOf('humanconfidence') === -1, body);
+        let done = false;
+        page.view.window.fod.complete(function () { done = true; });
+        await settle(4);
+        check(label + ' still lets this script complete', done === true);
+    }
+
+    // A relay that completes twice ends one round, not two.
+    {
+        const tab = makeTab();
+        const page = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        page.finishRelay(2);
+        await settle(12);
+        check('a relay that completes twice sends one request',
+            page.view.endpoint.count() === 1,
+            'count ' + page.view.endpoint.count());
+    }
+
+    // The relay's script already on the page is not loaded again.
+    {
+        const tab = makeTab();
+        const holder = makeRelayPage(tab, {});
+        tab.session.data['fodCloud_data_51D_relayvalue'] = 'green';
+        const page = relayView(tab, {
+            globals: { fodCloud: holder.relayObject(SEALED) }
+        });
+        await settle(12);
+        check('a relay already on the page adds no script tag',
+            page.added.length === 0, 'count ' + page.added.length);
+        check('a relay already on the page is waited for',
+            holder.waiting() === 1 && page.view.endpoint.count() === 0,
+            'waiting ' + holder.waiting());
+        holder.finishRelay();
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check('a relay already on the page has its values sent',
+            body.indexOf('51D_relayvalue=green') !== -1 &&
+            body.indexOf('humanconfidence=' + SEALED) !== -1, body);
+    }
+
+    // A value stored under a wrong key by the relay is not sent.
+    {
+        const tab = makeTab();
+        tab.session.data['fodCloud_data_51D_Pos_" + key + "'] = '';
+        const page = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        page.finishRelay();
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check('a relay value stored under a wrong key is not sent',
+            body.indexOf('%22') === -1 && body.indexOf('51D_Pos_') === -1 &&
+            body.indexOf('51D_relayvalue=green') !== -1, body);
+    }
+
+    // No relay is rendered by default, and one that would share this
+    // script's object name is not a relay.
+    for (const [label, model] of [
+        ['with no relay rendered', {}],
+        ['with a relay address and no object name',
+            { _relayUrl: RELAY_URL }],
+        ['with a relay under this script\'s own name',
+            relayModel({ _relayObjName: 'fod' })]]) {
+        const tab = makeTab();
+        const page = relayView(tab, { model: model });
+        await settle(12);
+        const body = page.view.endpoint.bodies[0] || '';
+        check(label + ' the script does not name the page id',
+            label.indexOf('own name') !== -1 || render(model)
+                .toLowerCase().indexOf('humanconfidencepage') === -1);
+        check(label + ' no script tag is added',
+            page.added.length === 0, 'count ' + page.added.length);
+        check(label + ' this script runs its own snippets',
+            page.view.endpoint.count() === 1 &&
+            body.indexOf('51D_testvalue=purple') !== -1 &&
+            body.indexOf('humanconfidence') === -1, body);
+    }
+
+    // With no call back to the server the relay is still waited for.
+    {
+        const tab = makeTab();
+        const page = relayView(tab, {
+            humanConfidence: SEALED,
+            model: relayModel({ _updateEnabled: false })
+        });
+        let done = false;
+        page.view.window.fod.complete(function () { done = true; });
+        await settle(12);
+        check('with no call back this script waits for the relay',
+            done === false && page.added.length === 1);
+        page.finishRelay();
+        await settle(12);
+        check('with no call back this script completes after the relay',
+            done === true && page.view.endpoint.count() === 0,
+            'count ' + page.view.endpoint.count());
+    }
+
+    // The rendered relay script keeps to the formatting constraints.
+    {
+        const script = render(relayModel());
+        check('the relay render leaves no mustache braces',
+            script.indexOf('{{') === -1 && script.indexOf('}}') === -1);
+        check('the relay render has no trailing whitespace',
+            !/[ \t]+\r?\n/.test(script));
+        check('the relay address is rendered as it stands',
+            script.indexOf('"' + RELAY_URL + '"') !== -1);
+    }
+
     console.log('\n' + checks + ' checks, ' + failures + ' failures');
     process.exit(failures === 0 ? 0 : 1);
 })();
