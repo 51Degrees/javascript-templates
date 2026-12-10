@@ -2361,6 +2361,88 @@ section('Result names the snippets build or join');
                 'humanconfidence=' + SEALED + 'x') !== -1,
             third.view.endpoint.bodies[0]);
     }
+
+    // Where the server holds a kept result and the page holds the
+    // response to what it sent before, the relay rests: its script is not
+    // loaded and nothing is sent.
+    {
+        const tab = makeTab();
+        const first = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        first.finishRelay();
+        await settle(12);
+        const second = relayView(tab, {
+            humanConfidence: SEALED,
+            model: relayModel({ _relayPageId: 'page-2', _relayRest: true })
+        });
+        await settle(12);
+        let done = null;
+        second.view.window.fod.complete(function (data) { done = data; });
+        await settle(4);
+        check('a resting relay did not throw', second.view.error === null,
+            String(second.view.error));
+        check('a resting relay loads no script',
+            second.added.length === 0, 'count ' + second.added.length);
+        check('a resting relay sends nothing',
+            second.view.endpoint.count() === 0,
+            'count ' + second.view.endpoint.count());
+        check('a resting relay still completes',
+            done !== null && done.device &&
+            done.device.testvalue === 'purple', JSON.stringify(done));
+
+        // A new tab holds no response, so the relay does its work there.
+        const other = makeTab();
+        const fresh = relayView(other, {
+            humanConfidence: SEALED,
+            model: relayModel({ _relayRest: true })
+        });
+        await settle(12);
+        fresh.finishRelay();
+        await settle(12);
+        check('a resting relay with no stored response loads the script',
+            fresh.added.length === 1, 'count ' + fresh.added.length);
+        check('a resting relay with no stored response sends once',
+            fresh.view.endpoint.count() === 1,
+            'count ' + fresh.view.endpoint.count());
+    }
+
+    // Where the server holds no kept result, what the relay stored for an
+    // earlier page is removed before its script loads, so the relay does
+    // its work again. Other stored values stay.
+    {
+        const tab = makeTab();
+        const first = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        first.finishRelay();
+        await settle(12);
+        tab.session.data['fodCloud_old'] = 'stale';
+        tab.session.data['51D.x.fodCloud.y'] = 'stale';
+        tab.session.data['unrelated'] = 'stays';
+        const second = relayView(tab, {
+            humanConfidence: SEALED + 'y',
+            model: relayModel({ _relayPageId: 'page-2', _relayRedo: true })
+        });
+        await settle(12);
+        second.finishRelay();
+        await settle(12);
+        check('a redo did not throw', second.view.error === null,
+            String(second.view.error));
+        check('a redo removes what the relay stored',
+            tab.session.data['fodCloud_old'] === undefined &&
+            tab.session.data['51D.x.fodCloud.y'] === undefined,
+            JSON.stringify(Object.keys(tab.session.data)));
+        check('a redo leaves other stored values',
+            tab.session.data['unrelated'] === 'stays' &&
+            tab.session.data['fod_inputs'] !== undefined,
+            JSON.stringify(Object.keys(tab.session.data)));
+        check('a redo loads the relay script',
+            second.added.length === 1, 'count ' + second.added.length);
+        check('a redo sends the new sealed result',
+            second.view.endpoint.count() === 1 &&
+            (second.view.endpoint.bodies[0] || '').indexOf(
+                'humanconfidence=' + SEALED + 'y') !== -1,
+            second.view.endpoint.bodies[0]);
+    }
     console.log('\n' + checks + ' checks, ' + failures + ' failures');
     process.exit(failures === 0 ? 0 : 1);
 })();

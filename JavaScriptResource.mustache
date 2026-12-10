@@ -287,6 +287,22 @@ fiftyoneDegreesManager = function() {
             wait();
             return;
         }
+{{#_relayRedo}}
+        // This server holds no kept result for this browser, so the relay
+        // does its work again: what it stored for an earlier page is
+        // removed before its script loads.
+        try {
+            for (var n = sessionStorage.length - 1; n >= 0; n--) {
+                var storedName = sessionStorage.key(n);
+                if (storedName !== null &&
+                    storedName.indexOf(config.objName) !== -1) {
+                    sessionStorage.removeItem(storedName);
+                }
+            }
+        } catch (e) {
+            // Storage is blocked, so there is nothing stored to remove.
+        }
+{{/_relayRedo}}
         var script = document.createElement('script');
         script.src = config.src;
         script.async = true;
@@ -1243,6 +1259,25 @@ fiftyoneDegreesManager = function() {
     var process = function(resolve, reject){
         var relay = relayConfig();
         if (relay !== null) {
+{{#_relayRest}}
+{{#_updateEnabled}}
+            // This server holds a kept result for this browser. Where this
+            // page also holds the response to what it sent before, the
+            // relay rests: its script is not loaded and nothing is sent.
+            var restedJson = getCachedJson();
+            var restedRecord = null;
+            try {
+                restedRecord = sessionStorage.getItem(inputsKey);
+            } catch (err) {
+                // Storage is blocked, so there is no record.
+            }
+            if (restedJson && restedRecord) {
+                lastSent = restedRecord;
+                loadParsedJSON(resolve, reject, mergeCached(restedJson));
+                return;
+            }
+{{/_updateEnabled}}
+{{/_relayRest}}
             runRelay(relay, function() { afterRelay(resolve, reject); });
             return;
         }
