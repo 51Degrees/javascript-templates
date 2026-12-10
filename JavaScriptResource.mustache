@@ -497,6 +497,11 @@ fiftyoneDegreesManager = function() {
     // them out in one place means the record says what its name says whatever
     // the parameters carried.
     var recordExcluded = { "session-id": 1, "sequence": 1 };
+{{#_relay}}
+    // The page id names the page and is no input, so a later page with the
+    // same inputs is answered from the stored response.
+    recordExcluded["humanconfidencepage"] = 1;
+{{/_relay}}
 
     // The record of a request's inputs. The same pairs as the body, without
     // the session id and the sequence, sorted so that the order the keys
@@ -855,6 +860,12 @@ fiftyoneDegreesManager = function() {
     // re-entered once per round and would clear the round's own values part
     // way through an exchange.
     var applyInputsRecord = function() {
+        if (relayConfig() !== null) {
+            // The relay's values, and the sealed result among them, are
+            // not known until the relay has run, so the comparison is
+            // made then, in afterRelay.
+            return;
+        }
         if (typeof sessionStorage === 'undefined' || !sessionStorage) {
             return;
         }

@@ -2320,6 +2320,47 @@ section('Result names the snippets build or join');
             script.indexOf('"' + RELAY_URL + '"') !== -1);
     }
 
+    // A later page with the same values and the same sealed result has a
+    // new page id, and is answered from the stored response without a
+    // second request.
+    {
+        const tab = makeTab();
+        const first = relayView(tab, { humanConfidence: SEALED });
+        await settle(12);
+        first.finishRelay();
+        await settle(12);
+        const second = relayView(tab, {
+            humanConfidence: SEALED,
+            model: relayModel({ _relayPageId: 'page-2' })
+        });
+        await settle(12);
+        second.finishRelay();
+        await settle(12);
+        let done = null;
+        second.view.window.fod.complete(function (data) { done = data; });
+        await settle(4);
+        check('a later page with the same sealed result sends nothing',
+            first.view.endpoint.count() === 1 &&
+            second.view.endpoint.count() === 0,
+            'count ' + second.view.endpoint.count());
+        check('a later page with the same sealed result still completes',
+            done !== null && done.device &&
+            done.device.testvalue === 'purple', JSON.stringify(done));
+        check('the record does not hold the page id',
+            tab.session.data['fod_inputs'].indexOf('page-1') === -1,
+            tab.session.data['fod_inputs']);
+
+        // A new sealed result is sent.
+        const third = relayView(tab, { humanConfidence: SEALED + 'x' });
+        await settle(12);
+        third.finishRelay();
+        await settle(12);
+        check('a later page with a new sealed result sends it',
+            third.view.endpoint.count() === 1 &&
+            (third.view.endpoint.bodies[0] || '').indexOf(
+                'humanconfidence=' + SEALED + 'x') !== -1,
+            third.view.endpoint.bodies[0]);
+    }
     console.log('\n' + checks + ' checks, ' + failures + ' failures');
     process.exit(failures === 0 ? 0 : 1);
 })();
